@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
 import {
   Plus,
@@ -222,8 +223,8 @@ const presetTasks: CrawlTask[] = [
   {
     name: "财联社电报",
     description:
-      "抓取财联社7x24小时实时电报快讯，包括新闻标题、正文和时间。适用于用户想了解最新金融市场快讯、实时资讯时调用。",
-    ruleName: "cls-telegraph",
+      "抓取财联社7x24小时加红电报快讯，包括新闻标题、正文和时间。适用于用户想了解最新金融市场快讯、实时资讯时调用。",
+    scriptName: "cls-telegraph",
     url: "https://www.cls.cn/telegraph",
     exposeToMcp: true,
     createdAt: Date.now(),
@@ -302,6 +303,31 @@ const presetTasks: CrawlTask[] = [
 ]
 
 const presetScripts: ScriptTask[] = [
+  {
+    name: "cls-telegraph",
+    description: "财联社加红电报快讯提取",
+    urlPattern: "https://www.cls.cn/telegraph*",
+    scriptBody: `// 点击"加红" tab
+const tabs = document.querySelectorAll('h3.level-2-nav a');
+for (const t of tabs) {
+  if (t.textContent.trim() === '加红') { t.click(); break; }
+}
+
+// 等旧内容消失，再等新内容出现
+await waitForGone('.p-t-20.p-b-20.b-b-w-1', 3000);
+await waitFor('.p-t-20.p-b-20.b-b-w-1', 5000);
+
+// 抓取
+const items = document.querySelectorAll('.p-t-20.p-b-20.b-b-w-1');
+return Array.from(items).map(el => ({
+  time: el.querySelector('.telegraph-time-box')?.textContent?.trim() || '',
+  title: el.querySelector('strong')?.textContent?.trim() || '',
+  content: el.querySelector('.c-34304b div')?.textContent?.trim() || '',
+}));`,
+    timeout: 30,
+    createdAt: Date.now(),
+    updatedAt: Date.now(),
+  },
   {
     name: "x-timeline",
     description: "Twitter/X 推文提取（自动滚动加载）",
@@ -764,11 +790,13 @@ function LibraryPanel({
 function SettingsPanel({
   toolSettings,
   onToggleTool,
+  onSettingsChange,
   cacheStats,
   onClearCache,
 }: {
   toolSettings: ToolSettings
   onToggleTool: (key: keyof ToolSettings) => void
+  onSettingsChange: (patch: Partial<ToolSettings>) => void
   cacheStats: { count: number; oldestAt: number | null }
   onClearCache: () => void
 }) {
@@ -834,6 +862,26 @@ function SettingsPanel({
               </div>
             </label>
           ))}
+        </div>
+      </div>
+
+      <div className="border-t pt-6">
+        <div className="flex items-center gap-2 mb-4">
+          <Settings className="size-4" />
+          <h2 className="text-lg font-semibold">Script Helper Config</h2>
+        </div>
+        <div className="grid grid-cols-[140px_1fr] gap-x-4 gap-y-2 items-center">
+          <label className="text-sm font-medium text-right">OCR API URL</label>
+          <Input
+            value={toolSettings.ocrApiUrl || "http://localhost:9418"}
+            onChange={(e) => onSettingsChange({ ocrApiUrl: e.target.value })}
+            placeholder="http://localhost:9418"
+            className="font-mono text-sm"
+          />
+          <div />
+          <p className="text-xs text-muted-foreground">
+            Default endpoint for the <code className="text-sky-400">ocr()</code> script helper. Scripts can override per-call.
+          </p>
         </div>
       </div>
 
@@ -1117,6 +1165,10 @@ export default function Options() {
             <SettingsPanel
               toolSettings={toolSettings}
               onToggleTool={toggleToolGroup}
+              onSettingsChange={async (patch) => {
+                const updated = { ...toolSettings, ...patch }
+                await setLocal({ tool_settings: updated })
+              }}
               cacheStats={cacheStats}
               onClearCache={handleClearCache}
             />

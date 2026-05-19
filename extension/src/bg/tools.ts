@@ -475,9 +475,12 @@ async function executeCrawl(opts: {
     tabId = tab.id!
   }
 
-  if (opts.waitForSelector) {
-    progress(`waiting for ${opts.waitForSelector}`)
-    await waitForElement(tabId, opts.waitForSelector, 10000)
+  {
+    const sel = opts.waitForSelector || opts.fields.find((f: any) => f.type === "list")?.selector
+    if (sel) {
+      progress(`waiting for ${sel}`)
+      await waitForElement(tabId, sel, 10000)
+    }
   }
 
   // For infinite-scroll pages (no pagination), scroll to load more items up to maxItems
@@ -680,15 +683,139 @@ async function executeScriptTask(
   try {
     progress("executing script")
     const timeoutSec = script.timeout || 30
+    const { tool_settings = {} } = await getLocal<{ tool_settings: { ocrApiUrl?: string } }>("tool_settings")
+    const defaultOcrUrl = tool_settings.ocrApiUrl || "http://localhost:9418"
+
+    // Inject content script relay for screenshot & OCR proxy
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      func: () => {
+        if ((window as any).__webmcpRelay) return
+        ;(window as any).__webmcpRelay = true
+        window.addEventListener("__webmcp_screenshot_request", ((e: any) => {
+          chrome.runtime.sendMessage({ type: "screenshot_proxy" }, (resp: any) => {
+            window.dispatchEvent(new CustomEvent("__webmcp_screenshot_response", { detail: { id: e.detail.id, ...resp } }))
+          })
+        }) as EventListener)
+        window.addEventListener("__webmcp_ocr_request", ((e: any) => {
+          chrome.runtime.sendMessage({ type: "ocr_proxy", image: e.detail.image, apiUrl: e.detail.apiUrl }, (resp: any) => {
+            window.dispatchEvent(new CustomEvent("__webmcp_ocr_response", { detail: { id: e.detail.id, ...resp } }))
+          })
+        }) as EventListener)
+      },
+    })
+
     const results = await chrome.scripting.executeScript({
       target: { tabId },
       world: "MAIN",
-      func: (code: string, ts: number) => {
+      func: (code: string, ts: number, ocrUrl: string) => {
         return new Promise((resolve, reject) => {
           const timer = setTimeout(() => reject(new Error("Script timeout")), ts * 1000)
+          const observe = (fn: () => boolean, timeout: number) =>
+            new Promise<void>((res, rej) => {
+              if (fn()) { res(); return }
+              const t = setTimeout(() => { obs.disconnect(); rej(new Error(`timeout after ${timeout}ms`)) }, timeout)
+              const obs = new MutationObserver(() => { if (fn()) { clearTimeout(t); obs.disconnect(); res() } })
+              obs.observe(document.body, { childList: true, subtree: true })
+            })
+          const relayRequest = (reqEvent: string, resEvent: string, detail: any, timeout = 30000) =>
+            new Promise<any>((res, rej) => {
+              const id = Date.now().toString(36) + Math.random().toString(36).slice(2)
+              const t = setTimeout(() => rej(new Error("proxy timeout")), timeout)
+              const handler = ((ev: any) => {
+                if (ev.detail.id !== id) return
+                window.removeEventListener(resEvent, handler as EventListener)
+                clearTimeout(t)
+                if (ev.detail.error) rej(new Error(ev.detail.error))
+                else res(ev.detail)
+              }) as EventListener
+              window.addEventListener(resEvent, handler)
+              window.dispatchEvent(new CustomEvent(reqEvent, { detail: { id, ...detail } }))
+            })
+          const captureViewport = async () => {
+            const resp = await relayRequest("__webmcp_screenshot_request", "__webmcp_screenshot_response", {})
+            if (resp.error) throw new Error(`screenshot: ${resp.error}`)
+            const img = new Image()
+            return new Promise<HTMLImageElement>((res, rej) => {
+              img.onload = () => res(img)
+              img.onerror = () => rej(new Error("screenshot: load failed"))
+              img.src = resp.dataUrl
+            })
+          }
+          const screenshot = async (selector?: string) => {
+            const el = selector ? document.querySelector(selector) : document.body
+            if (!el) throw new Error(`screenshot: element not found: ${selector}`)
+            if ((el as HTMLCanvasElement).tagName === "CANVAS") {
+              return (el as HTMLCanvasElement).toDataURL("image/png")
+            }
+            const elWidth = el.offsetWidth
+            const elHeight = el.scrollHeight || el.offsetHeight
+            const vh = window.innerHeight
+            const dpr = window.devicePixelRatio || 1
+            // Scroll element to top of viewport first
+            el.scrollIntoView({ behavior: "instant", block: "start" })
+            await new Promise(r => setTimeout(r, 200))
+            // Single capture if fits in viewport
+            if (elHeight <= vh) {
+              const rect = el.getBoundingClientRect()
+              const img = await captureViewport()
+              const c = document.createElement("canvas")
+              c.width = elWidth * dpr; c.height = elHeight * dpr
+              c.getContext("2d")!.drawImage(img, rect.left * dpr, rect.top * dpr, elWidth * dpr, elHeight * dpr, 0, 0, c.width, c.height)
+              return c.toDataURL("image/png")
+            }
+            // Multi-capture: scroll & stitch
+            const fullCanvas = document.createElement("canvas")
+            fullCanvas.width = elWidth * dpr
+            fullCanvas.height = elHeight * dpr
+            const fullCtx = fullCanvas.getContext("2d")!
+            let capturedH = 0
+            while (capturedH < elHeight) {
+              const rect = el.getBoundingClientRect()
+              const visTop = Math.max(0, rect.top)
+              const visH = Math.min(vh - visTop, elHeight - capturedH)
+              if (visH <= 0) break
+              const img = await captureViewport()
+              fullCtx.drawImage(
+                img,
+                rect.left * dpr, visTop * dpr,
+                elWidth * dpr, visH * dpr,
+                0, capturedH * dpr,
+                elWidth * dpr, visH * dpr,
+              )
+              capturedH += visH
+              // Scroll down for next chunk
+              window.scrollBy(0, visH)
+              await new Promise(r => setTimeout(r, 300))
+            }
+            return fullCanvas.toDataURL("image/png")
+          }
+          const ocr = async (input: string, apiUrl?: string) => {
+            let image: string
+            if (input.startsWith("data:") || input.startsWith("iVBOR")) {
+              image = input
+            } else {
+              image = await screenshot(input)
+            }
+            const resp = await relayRequest("__webmcp_ocr_request", "__webmcp_ocr_response", { image, apiUrl: apiUrl || ocrUrl })
+            if (resp.success === false) throw new Error(`ocr: ${resp.error || "unknown"}`)
+            return resp
+          }
+          const helpers = {
+            waitFor: (selector: string, timeout = 5000) =>
+              observe(() => !!document.querySelector(selector), timeout),
+            waitForGone: (selector: string, timeout = 3000) =>
+              observe(() => !document.querySelector(selector), timeout),
+            wait: (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
+            screenshot,
+            ocr,
+          }
           try {
-            const fn = new Function("return (async () => { " + code + " })()")
-            fn().then(
+            const fn = new Function(
+              "waitFor", "waitForGone", "wait", "screenshot", "ocr",
+              "return (async () => { " + code + " })()"
+            )
+            fn(helpers.waitFor, helpers.waitForGone, helpers.wait, helpers.screenshot, helpers.ocr).then(
               (val: any) => { clearTimeout(timer); resolve(val) },
               (err: any) => { clearTimeout(timer); reject(err) }
             )
@@ -698,7 +825,7 @@ async function executeScriptTask(
           }
         })
       },
-      args: [script.scriptBody, timeoutSec],
+      args: [script.scriptBody, timeoutSec, defaultOcrUrl],
     })
     const result = results[0]?.result
     if (result instanceof Error) throw result

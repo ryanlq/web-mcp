@@ -104,6 +104,28 @@ function handleMessage(message: any, sender: chrome.runtime.MessageSender, sendR
       sendResponse(exec2.result || { status: exec2.status, error: exec2.error })
       break
     }
+    case "ocr_proxy": {
+      const apiUrl = message.apiUrl || "http://localhost:9418"
+      fetch(`${apiUrl}/ocr/base64`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ image: message.image }),
+      })
+        .then((r) => r.ok ? r.json() : r.json().then((e) => { throw new Error(e.error || r.statusText) }))
+        .then((data) => sendResponse(data))
+        .catch((e) => sendResponse({ success: false, error: e.message }))
+      return true
+    }
+    case "screenshot_proxy": {
+      const tabId = sender.tab?.id
+      if (!tabId) { sendResponse({ error: "no tab" }); break }
+      chrome.tabs.update(tabId, { active: true })
+        .then(() => new Promise<void>(r => setTimeout(r, 150)))
+        .then(() => chrome.tabs.captureVisibleTab(sender.tab!.windowId!, { format: "png" }))
+        .then((dataUrl) => sendResponse({ dataUrl }))
+        .catch((e) => sendResponse({ error: e.message }))
+      return true
+    }
   }
 }
 

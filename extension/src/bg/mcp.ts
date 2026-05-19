@@ -13,6 +13,7 @@ export interface ToolSettings {
   browser: boolean
   rule: boolean
   script: boolean
+  ocrApiUrl: string
 }
 
 export const defaultToolSettings: ToolSettings = {
@@ -22,6 +23,7 @@ export const defaultToolSettings: ToolSettings = {
   browser: false,
   rule: false,
   script: true,
+  ocrApiUrl: "http://localhost:9418",
 }
 
 export class ObservableMcpServer extends McpServer {

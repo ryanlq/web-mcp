@@ -1,7 +1,7 @@
 import { useState, useRef } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { ArrowLeft, Play, CheckCircle } from "lucide-react"
+import { ArrowLeft, Play, CheckCircle, ChevronDown, ChevronRight } from "lucide-react"
 
 export interface ScriptTask {
   name: string
@@ -90,6 +90,7 @@ export default function ScriptForm({
   const [testResult, setTestResult] = useState<string | null>(null)
   const [testError, setTestError] = useState(false)
   const [testing, setTesting] = useState(false)
+  const [apiRefOpen, setApiRefOpen] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   const update = (patch: Partial<ScriptTask>) => {
@@ -288,10 +289,65 @@ export default function ScriptForm({
             />
           </div>
         </div>
-        <p className="text-xs text-muted-foreground mt-1.5">
-          Async/await supported. Must return a value. Runs in page context (MAIN world). Tab key inserts spaces.
-        </p>
+        <div className="flex items-center gap-1.5 mt-2">
+          <p className="text-xs text-muted-foreground">
+            Async/await supported. Must return a value. Runs in page context (MAIN world). Tab key inserts spaces.
+          </p>
+          <button
+            type="button"
+            onClick={() => setApiRefOpen(!apiRefOpen)}
+            className="ml-auto text-xs text-sky-400 hover:text-sky-300 flex items-center gap-1 shrink-0"
+          >
+            API Reference
+            {apiRefOpen ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+          </button>
+        </div>
       </div>
+
+      {apiRefOpen && (
+        <div className="rounded-md border border-zinc-700 bg-zinc-900 overflow-hidden text-xs font-mono">
+          <div className="divide-y divide-zinc-700/50">
+            {[
+              {
+                name: "waitFor",
+                sig: `(selector, timeout=5000)`,
+                desc: "Wait for element matching selector to appear in DOM",
+              },
+              {
+                name: "waitForGone",
+                sig: `(selector, timeout=3000)`,
+                desc: "Wait for element matching selector to be removed from DOM",
+              },
+              {
+                name: "wait",
+                sig: `(ms)`,
+                desc: "Sleep for the given milliseconds",
+              },
+              {
+                name: "screenshot",
+                sig: `(selector?)`,
+                desc: 'Capture element as base64 PNG. Handles <canvas>, <img>, and generic elements (SVG). No selector = document.body',
+              },
+              {
+                name: "ocr",
+                sig: `(input, apiUrl?)`,
+                desc: 'OCR recognition. Input = CSS selector (auto-captures) | base64/dataURL string. Default apiUrl = http://localhost:9418',
+              },
+            ].map((fn) => (
+              <div key={fn.name} className="px-3 py-2">
+                <div className="flex items-baseline gap-2">
+                  <span className="text-amber-300">{fn.name}</span>
+                  <span className="text-zinc-400">{fn.sig}</span>
+                </div>
+                <p className="text-zinc-500 mt-0.5 font-sans">{fn.desc}</p>
+              </div>
+            ))}
+          </div>
+          <div className="px-3 py-2 bg-zinc-800/50 text-zinc-500 font-sans text-[11px]">
+            Example: <code className="text-sky-400">await ocr('.captcha')</code> &nbsp;|&nbsp; <code className="text-sky-400">await screenshot('canvas')</code> &nbsp;|&nbsp; <code className="text-sky-400">await waitForGone('.loading'); await waitFor('.items')</code>
+          </div>
+        </div>
+      )}
 
       <div className="rounded-md border border-border p-3 space-y-2">
         <label className="text-sm font-medium">Test</label>
